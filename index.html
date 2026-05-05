@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STARFLIGHT — Space Shooter</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      font-family: 'Courier New', monospace;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    #ui {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 800px;
+      max-width: 100vw;
+      padding: 6px 12px;
+      color: #0ff;
+      font-size: 14px;
+      letter-spacing: 1px;
+    }
+
+    #ui span { text-shadow: 0 0 8px #0ff; }
+    #lives { color: #f55; text-shadow: 0 0 8px #f55 !important; }
+    #level-display { color: #ff0; text-shadow: 0 0 8px #ff0 !important; }
+
+    canvas {
+      display: block;
+      border: 1px solid #0ff3;
+      box-shadow: 0 0 30px #0ff2;
+      cursor: crosshair;
+    }
+
+    #overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0,0,0,0.85);
+      color: #fff;
+      font-family: 'Courier New', monospace;
+      z-index: 10;
+    }
+
+    #overlay h1 {
+      font-size: clamp(28px, 6vw, 56px);
+      color: #0ff;
+      text-shadow: 0 0 20px #0ff, 0 0 40px #0ff5;
+      letter-spacing: 6px;
+      margin-bottom: 12px;
+    }
+
+    #overlay .sub {
+      font-size: 13px;
+      color: #888;
+      margin-bottom: 30px;
+      letter-spacing: 2px;
+    }
+
+    #overlay .badge {
+      background: #0ff2;
+      border: 1px solid #0ff5;
+      color: #0ff;
+      font-size: 11px;
+      padding: 3px 10px;
+      border-radius: 4px;
+      letter-spacing: 2px;
+      margin-bottom: 24px;
+    }
+
+    #overlay .controls {
+      font-size: 13px;
+      color: #aaa;
+      line-height: 2;
+      text-align: center;
+      margin-bottom: 32px;
+    }
+
+    #overlay .controls b { color: #ff0; }
+
+    #start-btn {
+      background: transparent;
+      border: 2px solid #0ff;
+      color: #0ff;
+      font-family: 'Courier New', monospace;
+      font-size: 18px;
+      letter-spacing: 4px;
+      padding: 12px 36px;
+      cursor: pointer;
+      text-shadow: 0 0 10px #0ff;
+      box-shadow: 0 0 20px #0ff3;
+      transition: all 0.2s;
+    }
+
+    #start-btn:hover {
+      background: #0ff2;
+      box-shadow: 0 0 30px #0ff6;
+    }
+
+    #final-score {
+      font-size: 20px;
+      color: #ff0;
+      text-shadow: 0 0 10px #ff0;
+      margin-bottom: 8px;
+      display: none;
+    }
+
+    #final-level {
+      font-size: 14px;
+      color: #888;
+      margin-bottom: 28px;
+      display: none;
+    }
+
+    #hiscores {
+      font-size: 12px;
+      color: #666;
+      text-align: center;
+      line-height: 1.8;
+      margin-bottom: 20px;
+      min-width: 200px;
+      display: none;
+    }
+
+    #hiscores .hi-row { color: #888; }
+    #hiscores .hi-row.top { color: #ff0; }
+  </style>
+</head>
+<body>
+
+<div id="ui">
+  <span id="score-display">SCORE: 0</span>
+  <span id="level-display">LEVEL 1</span>
+  <span id="lives">♥ ♥ ♥</span>
+</div>
+<canvas id="gameCanvas" width="800" height="520"></canvas>
+
+<div id="overlay">
+  <div class="badge">BETA v0.1</div>
+  <h1>STARFLIGHT</h1>
+  <div class="sub">SPACE SHOOTER</div>
+  <div class="controls">
+    <b>↑ ↓ ← →</b> or <b>WASD</b> — Move<br>
+    <b>SPACE</b> or <b>Z</b> — Fire<br>
+    <b>ESC</b> — Pause
+  </div>
+  <div id="final-score"></div>
+  <div id="final-level"></div>
+  <div id="hiscores"></div>
+  <button id="start-btn">[ START ]</button>
+</div>
+
+<script>
+// ─── Constants ────────────────────────────────────────────────────────────────
+const W = 800, H = 520;
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const COLORS = {
+  ship: '#0ff',
+  bullet: '#ff0',
+  asteroid: '#f80',
+  enemyShip: '#f55',
+  particle: ['#f80','#ff0','#f55','#fff'],
+  star: ['#fff','#aaf','#ffa'],
+  powerup: { shield: '#0f8', rapid: '#f0f', extra: '#ff0' }
+};
+
+// ─── State ────────────────────────────────────────────────────────────────────
+let state = 'menu'; // menu | playing | paused | gameover
+let score = 0, lives = 3, level = 1;
+let frameCount = 0;
+let gameLoopId = null;
+let highScores = JSON.parse(localStorage.getItem('starflight_hi') || '[]');
+
+// ─── Input ────────────────────────────────────────────────────────────────────
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') e.preventDefault();
+  if (e.code === 'Escape' && state === 'playing') togglePause();
+  if (e.code === 'Escape' && state === 'paused') togglePause();
+});
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ─── Stars (parallax) ─────────────────────────────────────────────────────────
+const STAR_LAYERS = [
+  { count: 80, speed: 0.3, size: 1,   alpha: 0.4 },
+  { count: 50, speed: 0.7, size: 1.5, alpha: 0.6 },
+  { count: 20, speed: 1.2, size: 2,   alpha: 0.9 },
+];
+let stars = [];
+
+function initStars() {
+  stars = [];
+  STAR_LAYERS.forEach(layer => {
+    for (let i = 0; i < layer.count; i++) {
+      stars.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        speed: layer.speed,
+        size: layer.size + Math.random() * 0.5,
+        alpha: layer.alpha * (0.7 + Math.random() * 0.3),
+        color: COLORS.star[Math.floor(Math.random() * COLORS.star.length)]
+      });
+    }
+  });
+}
+
+function updateStars() {
+  stars.forEach(s => {
+    s.x -= s.speed;
+    if (s.x < 0) { s.x = W; s.y = Math.random() * H; }
+  });
+}
+
+function drawStars() {
+  stars.forEach(s => {
+    ctx.globalAlpha = s.alpha;
+    ctx.fillStyle = s.color;
+    ctx.fillRect(s.x, s.y, s.size, s.size);
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ─── Ship ─────────────────────────────────────────────────────────────────────
+let ship = {};
+let shieldFlash = 0;
+let shieldActive = false;
+let shieldTimer = 0;
+let rapidFire = false;
+let rapidTimer = 0;
+
+function initShip() {
+  ship = {
+    x: 120, y: H / 2,
+    vx: 0, vy: 0,
+    w: 36, h: 22,
+    fireDelay: 0,
+    invincible: 0,  // frames of invincibility after hit
+    trail: []
+  };
+  shieldActive = false;
+  shieldTimer = 0;
+  rapidFire = false;
+  rapidTimer = 0;
+}
+
+function drawShip() {
+  const { x, y, w, h, invincible } = ship;
+  if (invincible > 0 && Math.floor(invincible / 4) % 2 === 0) return;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Engine glow
+  const grd = ctx.createRadialGradient(-w*0.5, 0, 0, -w*0.5, 0, w*0.6);
+  grd.addColorStop(0, 'rgba(0,180,255,0.4)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grd;
+  ctx.fillRect(-w, -h, w, h*2);
+
+  // Ship body
+  ctx.beginPath();
+  ctx.moveTo(w/2, 0);
+  ctx.lineTo(-w/2, -h/2);
+  ctx.lineTo(-w/3, 0);
+  ctx.lineTo(-w/2, h/2);
+  ctx.closePath();
+  ctx.fillStyle = '#0a1a2a';
+  ctx.fill();
+  ctx.strokeStyle = COLORS.ship;
+  ctx.lineWidth = 1.5;
+  ctx.shadowColor = COLORS.ship;
+  ctx.shadowBlur = 8;
+  ctx.stroke();
+
+  // Cockpit
+  ctx.beginPath();
+  ctx.ellipse(w/6, 0, w/5, h/4, 0, 0, Math.PI*2);
+  ctx.fillStyle = '#0ff8';
+  ctx.shadowColor = '#0ff';
+  ctx.shadowBlur = 12;
+  ctx.fill();
+
+  // Wing accent lines
+  ctx.strokeStyle = '#0ff6';
+  ctx.lineWidth = 1;
+  ctx.shadowBlur = 4;
+  ctx.beginPath();
+  ctx.moveTo(0, -h/4); ctx.lineTo(-w/2.5, -h/2); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, h/4); ctx.lineTo(-w/2.5, h/2); ctx.stroke();
+
+  // Shield
+  if (shieldActive) {
+    ctx.beginPath();
+    ctx.arc(0, 0, h * 1.1, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(0,255,128,${0.4 + 0.3 * Math.sin(frameCount*0.2)})`;
+    ctx.lineWidth = 2.5;
+    ctx.shadowColor = '#0f8';
+    ctx.shadowBlur = 16;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function updateShip() {
+  const speed = 4.5;
+  const accel = 0.35;
+  const friction = 0.82;
+
+  if (keys['ArrowUp'] || keys['KeyW'])    ship.vy -= accel;
+  if (keys['ArrowDown'] || keys['KeyS'])  ship.vy += accel;
+  if (keys['ArrowLeft'] || keys['KeyA'])  ship.vx -= accel;
+  if (keys['ArrowRight'] || keys['KeyD']) ship.vx += accel;
+
+  ship.vx = Math.max(-speed, Math.min(speed, ship.vx)) * friction;
+  ship.vy = Math.max(-speed, Math.min(speed, ship.vy)) * friction;
+
+  ship.x += ship.vx;
+  ship.y += ship.vy;
+
+  // Bounds
+  ship.x = Math.max(ship.w/2, Math.min(W - ship.w/2, ship.x));
+  ship.y = Math.max(ship.h/2, Math.min(H - ship.h/2, ship.y));
+
+  // Engine trail
+  ship.trail.push({ x: ship.x - ship.w/2, y: ship.y, alpha: 0.9, r: 4 });
+  if (ship.trail.length > 18) ship.trail.shift();
+
+  if (ship.invincible > 0) ship.invincible--;
+  if (ship.fireDelay > 0) ship.fireDelay--;
+
+  // Powerup timers
+  if (shieldTimer > 0) { shieldTimer--; if (shieldTimer === 0) shieldActive = false; }
+  if (rapidTimer > 0) { rapidTimer--; if (rapidTimer === 0) rapidFire = false; }
+
+  // Fire
+  const fireRate = rapidFire ? 6 : 14;
+  if ((keys['Space'] || keys['KeyZ']) && ship.fireDelay <= 0) {
+    bullets.push({ x: ship.x + ship.w/2, y: ship.y, vx: 10, vy: 0, r: 4 });
+    if (rapidFire) {
+      bullets.push({ x: ship.x + ship.w/3, y: ship.y - 8, vx: 10, vy: -0.5, r: 3 });
+      bullets.push({ x: ship.x + ship.w/3, y: ship.y + 8, vx: 10, vy: 0.5, r: 3 });
+    }
+    ship.fireDelay = fireRate;
+  }
+}
+
+function drawTrail() {
+  ship.trail.forEach((t, i) => {
+    const progress = i / ship.trail.length;
+    ctx.beginPath();
+    ctx.arc(t.x + (Math.random()-0.5)*2, t.y + (Math.random()-0.5)*4, t.r * progress, 0, Math.PI*2);
+    ctx.fillStyle = `rgba(0,180,255,${t.alpha * progress * 0.7})`;
+    ctx.fill();
+  });
+}
+
+// ─── Bullets ──────────────────────────────────────────────────────────────────
+let bullets = [];
+
+function updateBullets() {
+  bullets = bullets.filter(b => b.x < W + 10);
+  bullets.forEach(b => { b.x += b.vx; b.y += b.vy; });
+}
+
+function drawBullets() {
+  bullets.forEach(b => {
+    ctx.save();
+    // Glow
+    ctx.shadowColor = COLORS.bullet;
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = COLORS.bullet;
+    ctx.beginPath();
+    ctx.ellipse(b.x, b.y, b.r * 2, b.r * 0.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+// ─── Particles ────────────────────────────────────────────────────────────────
+let particles = [];
+
+function spawnExplosion(x, y, count = 18, colorSet = COLORS.particle) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 4;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      decay: 0.03 + Math.random() * 0.04,
+      r: 1.5 + Math.random() * 3,
+      color: colorSet[Math.floor(Math.random() * colorSet.length)]
+    });
+  }
+}
+
+function updateParticles() {
+  particles = particles.filter(p => p.life > 0);
+  particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy;
+    p.vx *= 0.95; p.vy *= 0.95;
+    p.life -= p.decay;
+    p.r *= 0.97;
+  });
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ─── Enemies / Asteroids ──────────────────────────────────────────────────────
+let asteroids = [];
+let enemyShips = [];
+
+function spawnAsteroid() {
+  const r = 14 + Math.random() * 24;
+  const y = r + Math.random() * (H - r * 2);
+  const speed = (0.8 + Math.random() * 1.2) * (1 + level * 0.1);
+  const vx = -speed;
+  const vy = (Math.random() - 0.5) * 0.8;
+  const points = 7 + Math.floor(Math.random() * 5);
+  const offsets = Array.from({length: points}, () => 0.7 + Math.random() * 0.6);
+  const rot = Math.random() * Math.PI * 2;
+  const rotSpeed = (Math.random() - 0.5) * 0.04;
+  asteroids.push({ x: W + r, y, vx, vy, r, points, offsets, rot, rotSpeed,
+    hp: r > 28 ? 2 : 1, color: Math.random() < 0.3 ? '#ca7' : COLORS.asteroid });
+}
+
+function spawnEnemyShip() {
+  const y = 40 + Math.random() * (H - 80);
+  const speed = (1.2 + Math.random() * 1) * (1 + level * 0.08);
+  enemyShips.push({
+    x: W + 20, y,
+    vx: -speed,
+    vy: 0,
+    w: 28, h: 16,
+    hp: 1,
+    fireDelay: 60 + Math.floor(Math.random() * 60),
+    sinOffset: Math.random() * Math.PI * 2,
+    sinAmp: 20 + Math.random() * 40,
+    sinSpeed: 0.02 + Math.random() * 0.02
+  });
+}
+
+let enemyBullets = [];
+
+function updateEnemies() {
+  // Asteroids
+  asteroids.forEach(a => {
+    a.x += a.vx; a.y += a.vy; a.rot += a.rotSpeed;
+    if (a.y < a.r || a.y > H - a.r) a.vy *= -1;
+  });
+  asteroids = asteroids.filter(a => a.x > -a.r * 2);
+
+  // Enemy ships
+  enemyShips.forEach(e => {
+    e.x += e.vx;
+    e.y += e.sinAmp * Math.sin(frameCount * e.sinSpeed + e.sinOffset) * 0.04;
+    e.y = Math.max(e.h, Math.min(H - e.h, e.y));
+    e.fireDelay--;
+    if (e.fireDelay <= 0) {
+      const dx = ship.x - e.x, dy = ship.y - e.y;
+      const dist = Math.sqrt(dx*dx + dy*dy) || 1;
+      enemyBullets.push({ x: e.x, y: e.y, vx: -5 * dx/dist, vy: -5 * dy/dist, r: 3 });
+      e.fireDelay = Math.max(40, 90 - level * 5);
+    }
+  });
+  enemyShips = enemyShips.filter(e => e.x > -40);
+
+  // Enemy bullets
+  enemyBullets.forEach(b => { b.x += b.vx; b.y += b.vy; });
+  enemyBullets = enemyBullets.filter(b =>
+    b.x > -10 && b.x < W+10 && b.y > -10 && b.y < H+10
+  );
+}
+
+function drawAsteroids() {
+  asteroids.forEach(a => {
+    ctx.save();
+    ctx.translate(a.x, a.y);
+    ctx.rotate(a.rot);
+    ctx.beginPath();
+    for (let i = 0; i < a.points; i++) {
+      const angle = (i / a.points) * Math.PI * 2;
+      const rr = a.r * a.offsets[i];
+      i === 0 ? ctx.moveTo(Math.cos(angle)*rr, Math.sin(angle)*rr)
+               : ctx.lineTo(Math.cos(angle)*rr, Math.sin(angle)*rr);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#1a1208';
+    ctx.fill();
+    ctx.strokeStyle = a.color;
+    ctx.lineWidth = 1.5;
+    ctx.shadowColor = a.color;
+    ctx.shadowBlur = 6;
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawEnemyShips() {
+  enemyShips.forEach(e => {
+    ctx.save();
+    ctx.translate(e.x, e.y);
+    ctx.scale(-1, 1); // mirror
+    ctx.beginPath();
+    ctx.moveTo(e.w/2, 0);
+    ctx.lineTo(-e.w/2, -e.h/2);
+    ctx.lineTo(-e.w/3, 0);
+    ctx.lineTo(-e.w/2, e.h/2);
+    ctx.closePath();
+    ctx.fillStyle = '#1a0505';
+    ctx.fill();
+    ctx.strokeStyle = COLORS.enemyShip;
+    ctx.lineWidth = 1.5;
+    ctx.shadowColor = COLORS.enemyShip;
+    ctx.shadowBlur = 8;
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // Enemy bullets
+  enemyBullets.forEach(b => {
+    ctx.save();
+    ctx.shadowColor = '#f55';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#f55';
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+// ─── Power-ups ────────────────────────────────────────────────────────────────
+let powerups = [];
+
+function maybePowerup(x, y) {
+  if (Math.random() < 0.15) {
+    const types = ['shield', 'rapid', 'extra'];
+    const type = types[Math.floor(Math.random() * types.length)];
+    powerups.push({ x, y, type, r: 10, vy: (Math.random()-0.5)*0.8, age: 0 });
+  }
+}
+
+function updatePowerups() {
+  powerups.forEach(p => { p.x -= 1.5; p.age++; });
+  powerups = powerups.filter(p => p.x > -20);
+}
+
+function drawPowerups() {
+  powerups.forEach(p => {
+    const color = COLORS.powerup[p.type];
+    const pulse = 0.7 + 0.3 * Math.sin(p.age * 0.1);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.beginPath();
+    ctx.arc(0, 0, p.r * pulse, 0, Math.PI * 2);
+    ctx.fillStyle = color + '33';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 12;
+    ctx.stroke();
+    // Icon
+    ctx.fillStyle = color;
+    ctx.font = `bold ${p.r}px Courier New`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowBlur = 4;
+    ctx.fillText(p.type === 'shield' ? 'S' : p.type === 'rapid' ? 'R' : '+', 0, 0);
+    ctx.restore();
+  });
+}
+
+// ─── Collision ────────────────────────────────────────────────────────────────
+function dist(ax, ay, bx, by) {
+  return Math.sqrt((ax-bx)**2 + (ay-by)**2);
+}
+
+function checkCollisions() {
+  // Bullets vs asteroids
+  bullets.forEach(b => {
+    asteroids.forEach(a => {
+      if (dist(b.x, b.y, a.x, a.y) < a.r) {
+        b.dead = true;
+        a.hp--;
+        spawnExplosion(b.x, b.y, 6, [a.color, '#ff0', '#fff']);
+        if (a.hp <= 0) {
+          spawnExplosion(a.x, a.y, 20, [a.color, '#f80', '#ff0']);
+          maybePowerup(a.x, a.y);
+          score += Math.floor(a.r);
+          a.dead = true;
+        }
+      }
+    });
+  });
+
+  // Bullets vs enemy ships
+  bullets.forEach(b => {
+    enemyShips.forEach(e => {
+      if (dist(b.x, b.y, e.x, e.y) < e.w * 0.7) {
+        b.dead = true;
+        e.hp--;
+        spawnExplosion(b.x, b.y, 6, ['#f55','#ff0','#fff']);
+        if (e.hp <= 0) {
+          spawnExplosion(e.x, e.y, 28, ['#f55','#f80','#ff0','#fff']);
+          maybePowerup(e.x, e.y);
+          score += 50;
+          e.dead = true;
+        }
+      }
+    });
+  });
+
+  bullets = bullets.filter(b => !b.dead);
+  asteroids = asteroids.filter(a => !a.dead);
+  enemyShips = enemyShips.filter(e => !e.dead);
+
+  // Ship vs asteroids
+  if (ship.invincible <= 0) {
+    for (const a of asteroids) {
+      if (dist(ship.x, ship.y, a.x, a.y) < a.r + 12) {
+        hitShip(a.x, a.y);
+        a.dead = true; break;
+      }
+    }
+    asteroids = asteroids.filter(a => !a.dead);
+  }
+
+  // Ship vs enemy ships
+  if (ship.invincible <= 0) {
+    for (const e of enemyShips) {
+      if (dist(ship.x, ship.y, e.x, e.y) < e.w * 0.8) {
+        hitShip(e.x, e.y); break;
+      }
+    }
+  }
+
+  // Ship vs enemy bullets
+  if (ship.invincible <= 0) {
+    for (const b of enemyBullets) {
+      if (dist(ship.x, ship.y, b.x, b.y) < 16) {
+        hitShip(b.x, b.y);
+        b.dead = true; break;
+      }
+    }
+    enemyBullets = enemyBullets.filter(b => !b.dead);
+  }
+
+  // Ship vs powerups
+  powerups.forEach(p => {
+    if (dist(ship.x, ship.y, p.x, p.y) < p.r + 16) {
+      p.dead = true;
+      applyPowerup(p.type);
+      spawnExplosion(p.x, p.y, 12, [COLORS.powerup[p.type]]);
+    }
+  });
+  powerups = powerups.filter(p => !p.dead);
+}
+
+function hitShip(ox, oy) {
+  if (shieldActive) {
+    shieldFlash = 10;
+    spawnExplosion(ship.x, ship.y, 10, ['#0f8','#fff']);
+    return;
+  }
+  spawnExplosion(ship.x, ship.y, 30, ['#0ff','#fff','#0af']);
+  lives--;
+  ship.invincible = 120;
+  updateHUD();
+  if (lives <= 0) {
+    setTimeout(() => endGame(), 300);
+  }
+}
+
+function applyPowerup(type) {
+  if (type === 'shield')     { shieldActive = true; shieldTimer = 360; }
+  else if (type === 'rapid') { rapidFire = true; rapidTimer = 300; }
+  else if (type === 'extra') { lives = Math.min(lives + 1, 5); updateHUD(); }
+}
+
+// ─── Spawning ─────────────────────────────────────────────────────────────────
+function spawnRate() {
+  const base = Math.max(30, 80 - level * 5);
+  return base;
+}
+
+function maybeSpawn() {
+  const rate = spawnRate();
+  if (frameCount % rate === 0) spawnAsteroid();
+  if (level >= 2 && frameCount % (rate * 3) === 0) spawnEnemyShip();
+}
+
+// ─── HUD ──────────────────────────────────────────────────────────────────────
+function updateHUD() {
+  document.getElementById('score-display').textContent = `SCORE: ${score}`;
+  document.getElementById('level-display').textContent = `LEVEL ${level}`;
+  const hearts = '♥ '.repeat(lives).trim() || '☆';
+  document.getElementById('lives').textContent = hearts;
+}
+
+function drawPowerupHUD() {
+  let x = 8;
+  if (shieldActive) {
+    ctx.fillStyle = '#0f83';
+    ctx.fillRect(x, H - 28, 80, 20);
+    ctx.fillStyle = '#0f8';
+    ctx.font = '11px Courier New';
+    ctx.fillText(`SHIELD ${Math.ceil(shieldTimer/60)}s`, x+4, H-14);
+    x += 88;
+  }
+  if (rapidFire) {
+    ctx.fillStyle = '#f0f3';
+    ctx.fillRect(x, H - 28, 80, 20);
+    ctx.fillStyle = '#f0f';
+    ctx.font = '11px Courier New';
+    ctx.fillText(`RAPID ${Math.ceil(rapidTimer/60)}s`, x+4, H-14);
+  }
+}
+
+// ─── Level progression ────────────────────────────────────────────────────────
+function checkLevel() {
+  const thresholds = [0, 300, 800, 1800, 3500, 6000, 10000];
+  for (let i = thresholds.length - 1; i >= 0; i--) {
+    if (score >= thresholds[i]) {
+      const newLevel = i + 1;
+      if (newLevel > level) {
+        level = newLevel;
+        updateHUD();
+        showLevelBanner();
+      }
+      break;
+    }
+  }
+}
+
+let levelBanner = 0;
+function showLevelBanner() { levelBanner = 120; }
+
+function drawLevelBanner() {
+  if (levelBanner <= 0) return;
+  const alpha = levelBanner > 90 ? 1 : levelBanner / 90;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = 'bold 28px Courier New';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ff0';
+  ctx.shadowColor = '#ff0';
+  ctx.shadowBlur = 20;
+  ctx.fillText(`LEVEL ${level}`, W/2, H/2 - 10);
+  ctx.font = '13px Courier New';
+  ctx.fillStyle = '#fff';
+  ctx.shadowBlur = 8;
+  ctx.fillText('INCOMING THREAT INCREASED', W/2, H/2 + 20);
+  ctx.restore();
+  levelBanner--;
+}
+
+// ─── Pause overlay ────────────────────────────────────────────────────────────
+function drawPause() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.font = 'bold 36px Courier New';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#0ff';
+  ctx.shadowColor = '#0ff';
+  ctx.shadowBlur = 20;
+  ctx.fillText('PAUSED', W/2, H/2);
+  ctx.font = '14px Courier New';
+  ctx.fillStyle = '#888';
+  ctx.shadowBlur = 0;
+  ctx.fillText('Press ESC to resume', W/2, H/2 + 32);
+  ctx.restore();
+}
+
+// ─── Game loop ────────────────────────────────────────────────────────────────
+function gameLoop() {
+  frameCount++;
+
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  updateStars();
+  drawStars();
+
+  if (state === 'playing') {
+    maybeSpawn();
+    updateShip();
+    updateBullets();
+    updateEnemies();
+    updatePowerups();
+    updateParticles();
+    checkCollisions();
+    checkLevel();
+    updateHUD();
+  }
+
+  drawTrail();
+  drawShip();
+  drawBullets();
+  drawAsteroids();
+  drawEnemyShips();
+  drawPowerups();
+  drawParticles();
+  drawLevelBanner();
+  drawPowerupHUD();
+
+  if (state === 'paused') drawPause();
+
+  gameLoopId = requestAnimationFrame(gameLoop);
+}
+
+// ─── Game control ─────────────────────────────────────────────────────────────
+function startGame() {
+  score = 0; lives = 3; level = 1;
+  frameCount = 0; levelBanner = 0;
+  bullets = []; asteroids = []; enemyShips = [];
+  enemyBullets = []; particles = []; powerups = [];
+  initStars();
+  initShip();
+  updateHUD();
+  state = 'playing';
+  document.getElementById('overlay').style.display = 'none';
+  if (!gameLoopId) gameLoop();
+}
+
+function togglePause() {
+  state = state === 'playing' ? 'paused' : 'playing';
+}
+
+function endGame() {
+  state = 'gameover';
+
+  // High scores
+  highScores.push({ score, level });
+  highScores.sort((a, b) => b.score - a.score);
+  highScores = highScores.slice(0, 5);
+  localStorage.setItem('starflight_hi', JSON.stringify(highScores));
+
+  const overlay = document.getElementById('overlay');
+  document.getElementById('final-score').style.display = 'block';
+  document.getElementById('final-score').textContent = `SCORE: ${score}`;
+  document.getElementById('final-level').style.display = 'block';
+  document.getElementById('final-level').textContent = `Reached level ${level}`;
+  document.getElementById('start-btn').textContent = '[ PLAY AGAIN ]';
+
+  const hsEl = document.getElementById('hiscores');
+  hsEl.style.display = 'block';
+  hsEl.innerHTML = '<div style="color:#0ff;margin-bottom:4px;letter-spacing:2px">HIGH SCORES</div>' +
+    highScores.map((h, i) =>
+      `<div class="hi-row${i===0?' top':''}">#${i+1}  ${String(h.score).padStart(6,' ')}  LVL ${h.level}</div>`
+    ).join('');
+
+  overlay.style.display = 'flex';
+}
+
+// ─── Boot ─────────────────────────────────────────────────────────────────────
+initStars();
+initShip();
+gameLoop(); // stars animate in menu
+document.getElementById('start-btn').addEventListener('click', startGame);
+</script>
+</body>
+</html>
